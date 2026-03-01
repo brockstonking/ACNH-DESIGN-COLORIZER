@@ -214,22 +214,17 @@ def ensure_folders() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def find_single_png(source_dir: Path) -> Path:
-    """Return exactly one PNG from source/, otherwise raise a nice error."""
+def find_pngs(source_dir: Path) -> List[Path]:
+    """Return all PNG files in source/, otherwise raise a nice error."""
     png_files = sorted(
         p for p in source_dir.iterdir()
         if p.is_file() and p.suffix.lower() == ".png"
     )
     if len(png_files) == 0:
         raise ScriptError(
-            "No PNG found in source/. Please put exactly one 32x32 PNG in source/ and run again."
+            "No PNG found in source/. Please put one or more 32x32 PNG files in source/ and run again."
         )
-    if len(png_files) > 1:
-        names = "\n".join(f"  - {p.name}" for p in png_files)
-        raise ScriptError(
-            f"Found multiple PNG files in source/. Please keep exactly one.\n{names}"
-        )
-    return png_files[0]
+    return png_files
 
 
 def load_rgba_image(path: Path) -> Image.Image:
@@ -501,44 +496,53 @@ def main() -> None:
 
     ensure_folders()
 
-    png_path = find_single_png(SOURCE_DIR)
-    original_img = load_rgba_image(png_path)
-    rgba = np.array(original_img, dtype=np.uint8)
-
-    # --- Colour mapping & remap ---
-    unique_colors = extract_unique_nontransparent_colors(rgba)
-    remapped_rgba, palette_indices, color_map = build_palette_and_remap(rgba, unique_colors)
-
-    # --- Write previews (32x32 + scaled-up ~1024px) ---
-    preview_out = OUTPUT_DIR / PREVIEW_NAME
-    iio.imwrite(preview_out, remapped_rgba)
-
-    preview_large_out = OUTPUT_DIR / PREVIEW_LARGE_NAME
+    png_paths = find_pngs(SOURCE_DIR)
     scale = 1024 // 32  # 32x = 1024px
-    large_img = Image.fromarray(remapped_rgba, mode="RGBA").resize(
-        (32 * scale, 32 * scale), Image.NEAREST
-    )
-    large_img.save(preview_large_out)
 
-    # --- Build real ACNL binary & QR ---
-    payload = build_acnl_payload(palette_indices, rgba, color_map,
-                                  title=png_path.stem[:20])
-    qr_out = OUTPUT_DIR / QR_NAME
-    save_acnl_qr(payload, qr_out)
+    for idx, png_path in enumerate(png_paths, start=1):
+        print(f"\n=== [{idx}/{len(png_paths)}] Processing {png_path.name} ===")
 
-    # --- Report ---
-    print_mapping(color_map)
-    print(f"\nACNL palette slots used: {len(palette_indices)}/15")
-    print(f"ACNL payload size: {len(payload)} bytes")
-    print(f"\nWrote:\n  - {preview_out}\n  - {preview_large_out} ({32*scale}x{32*scale}px)\n  - {qr_out}")
+        original_img = load_rgba_image(png_path)
+        rgba = np.array(original_img, dtype=np.uint8)
+
+        # --- Colour mapping & remap ---
+        unique_colors = extract_unique_nontransparent_colors(rgba)
+        remapped_rgba, palette_indices, color_map = build_palette_and_remap(rgba, unique_colors)
+
+        # --- Per-image output subfolder ---
+        image_output_dir = OUTPUT_DIR / png_path.stem
+        image_output_dir.mkdir(parents=True, exist_ok=True)
+
+        # --- Write previews (32x32 + scaled-up ~1024px) ---
+        preview_out = image_output_dir / PREVIEW_NAME
+        iio.imwrite(preview_out, remapped_rgba)
+
+        preview_large_out = image_output_dir / PREVIEW_LARGE_NAME
+        large_img = Image.fromarray(remapped_rgba, mode="RGBA").resize(
+            (32 * scale, 32 * scale), Image.NEAREST
+        )
+        large_img.save(preview_large_out)
+
+        # --- Build real ACNL binary & QR ---
+        payload = build_acnl_payload(palette_indices, rgba, color_map,
+                                      title=png_path.stem[:20])
+        qr_out = image_output_dir / QR_NAME
+        save_acnl_qr(payload, qr_out)
+
+        # --- Report ---
+        print_mapping(color_map)
+        print(f"\nACNL palette slots used: {len(palette_indices)}/15")
+        print(f"ACNL payload size: {len(payload)} bytes")
+        print(f"\nWrote:\n  - {preview_out}\n  - {preview_large_out} ({32*scale}x{32*scale}px)\n  - {qr_out}")
+
+        if args.preview:
+            Image.fromarray(rgba, mode="RGBA").show(title=f"Before - {png_path.name}")
+            Image.fromarray(remapped_rgba, mode="RGBA").show(title=f"After - {png_path.name}")
+
     print(
-        "\nPut your 32x32 PNG in source/, then run the script.\n"
-        "Check output/ for preview_remapped.png and qr_code.png to scan with NookLink."
+        "\nPut one or more 32x32 PNG files in source/, then run the script.\n"
+        "Check output/<image-name>/ for preview_remapped.png and qr_code.png to scan with NookLink."
     )
-
-    if args.preview:
-        Image.fromarray(rgba, mode="RGBA").show(title="Before")
-        Image.fromarray(remapped_rgba, mode="RGBA").show(title="After")
 
 
 if __name__ == "__main__":
@@ -547,8 +551,8 @@ if __name__ == "__main__":
     except ScriptError as exc:
         print(f"Error: {exc}")
         print(
-            "\nPut your 32x32 PNG in source/, then run the script.\n"
-            "Check output/ for preview_remapped.png and qr_code.png to scan with NookLink."
+            "\nPut one or more 32x32 PNG files in source/, then run the script.\n"
+            "Check output/<image-name>/ for preview_remapped.png and qr_code.png to scan with NookLink."
         )
         sys.exit(1)
     except KeyboardInterrupt:
